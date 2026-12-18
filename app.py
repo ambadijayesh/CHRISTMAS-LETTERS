@@ -1,6 +1,23 @@
-from flask import Flask, render_template_string
+from flask import Flask, render_template_string, request, jsonify, abort
+import sqlite3, uuid, os
 
 app = Flask(__name__)
+
+DB = os.environ.get("DATABASE_PATH", "letters.db")
+
+def init_db():
+    with sqlite3.connect(DB) as con:
+        con.execute("""
+        CREATE TABLE IF NOT EXISTS letters (
+            token TEXT PRIMARY KEY,
+            receiver TEXT,
+            message TEXT,
+            sender TEXT,
+            design TEXT
+        )
+        """)
+        
+init_db()
 
 PAGE = r"""
 <!DOCTYPE html>
@@ -95,6 +112,13 @@ footer{text-align:center;color:#aaa;padding:25px}
 </div>
 <button class="action gold" onclick="downloadCard()">⬇️ Download Card Image</button>
 <button class="action" onclick="shareCard()">📲 Share Card on WhatsApp</button>
+<button class="action gold" onclick="createLetterLink()">🔗 CREATE LETTER LINK</button>
+<div id="linkResult" style="display:none;margin-top:15px;padding:12px;background:#101a15;border-radius:10px;overflow-wrap:anywhere">
+<h3 style="color:#e5c879">❤️ Your Letter Link</h3>
+<p id="letterUrl"></p>
+<button class="action" onclick="copyLetterLink()">📋 Copy Link</button>
+<button class="action" onclick="shareLetterLink()">📲 Send Link on WhatsApp</button>
+</div>
 </div>
 </main>
 <footer>Made with ❤️ | CHRISTMAS LETTERS INDIA</footer>
@@ -177,6 +201,45 @@ async function shareCard(){
   alert('Card downloaded. Attach it in WhatsApp!');
  }
 }
+
+async function createLetterLink(){
+ const btn = document.querySelector('button[onclick="createLetterLink()"]');
+ btn.disabled = true;
+ btn.textContent = 'Creating Link...';
+ try {
+  const response = await fetch('/api/letters', {
+   method:'POST',
+   headers:{'Content-Type':'application/json'},
+   body:JSON.stringify({
+    receiver:document.getElementById('receiver').value,
+    message:document.getElementById('message').value,
+    sender:document.getElementById('sender').value,
+    design:design
+   })
+  });
+  const data = await response.json();
+  if(!response.ok) throw new Error(data.error || 'Failed');
+  window.myLetterLink = data.url;
+  document.getElementById('letterUrl').textContent = data.url;
+  document.getElementById('linkResult').style.display='block';
+ } catch(e) {
+  alert(e.message);
+ } finally {
+  btn.disabled = false;
+  btn.textContent = '🔗 CREATE LETTER LINK';
+ }
+}
+
+async function copyLetterLink(){
+ await navigator.clipboard.writeText(window.myLetterLink);
+ alert('Letter Link Copied!');
+}
+
+function shareLetterLink(){
+ const text = '🎄 Merry Christmas! ❤️\nOpen my Christmas Letter here:\n' + window.myLetterLink;
+ window.open('https://wa.me/?text='+encodeURIComponent(text),'_blank');
+}
+
 for(let i=0;i<35;i++){
  let e=document.createElement('div');
  e.className='snow';e.textContent='❄';
@@ -194,6 +257,86 @@ update();
 @app.route("/")
 def home():
     return render_template_string(PAGE)
+
+
+@app.route("/api/letters", methods=["POST"])
+def create_letter():
+    data = request.get_json(silent=True) or {}
+    receiver = str(data.get("receiver", ""))[:100]
+    message = str(data.get("message", ""))[:10000]
+    sender = str(data.get("sender", ""))[:100]
+    design = str(data.get("design", "green"))
+
+    if not message.strip():
+        return jsonify(error="Please write your letter first."), 400
+
+    if design not in ["green", "red", "blue", "pink", "white", "santa"]:
+        design = "green"
+
+    token = uuid.uuid4().hex[:16]
+
+    with sqlite3.connect(DB) as con:
+        con.execute(
+            "INSERT INTO letters VALUES (?, ?, ?, ?, ?)",
+            (token, receiver, message, sender, design)
+        )
+
+    return jsonify(url=request.host_url.rstrip("/") + "/letter/" + token)
+
+
+@app.route("/letter/<token>")
+def view_letter(token):
+    with sqlite3.connect(DB) as con:
+        con.row_factory = sqlite3.Row
+        letter = con.execute(
+            "SELECT * FROM letters WHERE token=?", (token,)
+        ).fetchone()
+
+    if not letter:
+        abort(404)
+
+    return render_template_string("""
+    <!DOCTYPE html>
+    <html>
+    <head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Merry Christmas - CHRISTMAS LETTERS INDIA</title>
+    <style>
+    *{box-sizing:border-box}
+    body{margin:0;padding:18px;background:#101a15;color:white;font-family:Arial}
+    main{max-width:600px;margin:20px auto;text-align:center}
+    .card{min-height:650px;padding:35px 22px;border:8px double #e5c879;
+    display:flex;flex-direction:column;align-items:center;justify-content:center;
+    border-radius:12px;white-space:pre-wrap;overflow-wrap:anywhere}
+    .green{background:linear-gradient(140deg,#07552f,#10251a);color:#fff5dc}
+    .red{background:linear-gradient(140deg,#9d1429,#3d0916);color:#fff0d0}
+    .blue{background:linear-gradient(140deg,#153d75,#07172e);color:white}
+    .pink{background:linear-gradient(140deg,#a33e72,#481d50);color:#fff2f7}
+    .white{background:linear-gradient(140deg,#f9f7ed,#cbd4dc);color:#23394b}
+    .santa{background:linear-gradient(140deg,#c52b26,#69131b);color:white}
+    h1{font-family:Georgia;font-size:30px}
+    .message{font:19px/1.8 Georgia;white-space:pre-wrap;margin:30px 0}
+    .from{font:bold 22px Georgia;color:#e9cf83}
+    footer{color:#aaa;margin-top:25px;font-size:13px}
+    </style>
+    </head>
+    <body>
+    <main>
+    <div class="card {{ letter['design'] }}">
+    <div style="font-size:55px">🎄</div>
+    <h1>MERRY CHRISTMAS</h1>
+    <div style="font:22px Georgia">Dear {{ letter['receiver'] or 'Friend' }} ❤️</div>
+    <div class="message">{{ letter['message'] }}</div>
+    <div class="from">With Love, {{ letter['sender'] or 'Your Friend' }}</div>
+    <div style="margin-top:30px">❄️ ✨ ❄️</div>
+    </div>
+    <footer>Made with ❤️ | CHRISTMAS LETTERS INDIA</footer>
+    </main>
+    </body>
+    </html>
+    """, letter=letter)
+
 
 if __name__ == "__main__":
     app.run(host="0.0.0.0", port=5000, debug=True)
