@@ -1,12 +1,19 @@
 from flask import Flask, render_template_string, request, jsonify, abort
 import sqlite3, uuid, os
+import psycopg
+from psycopg.rows import dict_row
+from dotenv import load_dotenv
+load_dotenv()
+DATABASE_URL = os.environ.get('DATABASE_URL')
+if not DATABASE_URL:
+    raise RuntimeError('DATABASE_URL is missing')
 
 app = Flask(__name__)
 
 DB = os.environ.get("DATABASE_PATH", "letters.db")
 
 def init_db():
-    with sqlite3.connect(DB) as con:
+    with psycopg.connect(DATABASE_URL) as con:
         con.execute("""
         CREATE TABLE IF NOT EXISTS letters (
             token TEXT PRIMARY KEY,
@@ -16,7 +23,24 @@ def init_db():
             design TEXT
         )
         """)
-        
+
+    if os.path.exists(DB):
+        with sqlite3.connect(DB) as old:
+            rows = old.execute(
+                "SELECT token, receiver, message, sender, design FROM letters"
+            ).fetchall()
+        if rows:
+            with psycopg.connect(DATABASE_URL) as con:
+                con.executemany("""
+                    INSERT INTO letters
+                    (token, receiver, message, sender, design)
+                    VALUES (%s, %s, %s, %s, %s)
+                    ON CONFLICT (token) DO NOTHING
+                """, rows)
+
+def get_db():
+    return psycopg.connect(DATABASE_URL, row_factory=dict_row)
+
 init_db()
 
 PAGE = r"""
@@ -275,9 +299,9 @@ def create_letter():
 
     token = uuid.uuid4().hex[:16]
 
-    with sqlite3.connect(DB) as con:
+    with get_db() as con:
         con.execute(
-            "INSERT INTO letters VALUES (?, ?, ?, ?, ?)",
+            "INSERT INTO letters VALUES (%s, %s, %s, %s, %s)",
             (token, receiver, message, sender, design)
         )
 
@@ -286,10 +310,9 @@ def create_letter():
 
 @app.route("/letter/<token>")
 def view_letter(token):
-    with sqlite3.connect(DB) as con:
-        con.row_factory = sqlite3.Row
+    with get_db() as con:
         letter = con.execute(
-            "SELECT * FROM letters WHERE token=?", (token,)
+            "SELECT * FROM letters WHERE token=%s", (token,)
         ).fetchone()
 
     if not letter:
