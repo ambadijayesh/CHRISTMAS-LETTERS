@@ -31,7 +31,7 @@ def init_db():
             ).fetchall()
         if rows:
             with psycopg.connect(DATABASE_URL) as con:
-                con.executemany("""
+                con.cursor().executemany("""
                     INSERT INTO letters
                     (token, receiver, message, sender, design)
                     VALUES (%s, %s, %s, %s, %s)
